@@ -1,11 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import {
+  CalendarCheck,
   Check,
   Copy,
+  Download,
   Edit3,
   Eye,
   EyeOff,
   FilePlus2,
+  FileUp,
   KeyRound,
   Lock,
   LogOut,
@@ -31,6 +34,27 @@ interface ExamReportRow {
   remarks: string
 }
 
+interface AttendanceRow {
+  id: string
+  student_id: string
+  class_date: string
+  schedule_slot: string
+  subject: string
+  status: 'Present' | 'Absent' | 'Late'
+  note: string
+}
+
+interface StudentDocRow {
+  id: string
+  student_id: string
+  title: string
+  description: string
+  file_name: string
+  file_path: string
+  file_size: number
+  created_at: string
+}
+
 interface StudentRow {
   id: string
   auth_user_id: string
@@ -43,6 +67,8 @@ interface StudentRow {
   guardian_number: string
   issued_password: string | null
   exam_reports: ExamReportRow[]
+  attendance_records: AttendanceRow[]
+  student_documents: StudentDocRow[]
 }
 
 const SUBJECTS_ALL = [
@@ -55,6 +81,14 @@ const SUBJECTS_ALL = [
   'Social Studies',
 ]
 
+const SCHEDULE_SLOTS = [
+  '4:00 PM – 5:30 PM',
+  '5:30 PM – 7:00 PM',
+  '6:30 PM – 8:00 PM',
+  'Morning Batch',
+  'Extra Exam Class',
+]
+
 export default function App() {
   const [checkingAuth, setCheckingAuth] = useState(true)
   const [authed, setAuthed] = useState(false)
@@ -64,9 +98,9 @@ export default function App() {
   const [signingIn, setSigningIn] = useState(false)
 
   const [students, setStudents] = useState<StudentRow[]>([])
-  const [activeTab, setActiveTab] = useState<'register' | 'marks' | 'passwords'>(
-    'register'
-  )
+  const [activeTab, setActiveTab] = useState<
+    'register' | 'marks' | 'attendance' | 'documents' | 'passwords'
+  >('register')
 
   // Register student form
   const [fullName, setFullName] = useState('')
@@ -89,8 +123,10 @@ export default function App() {
   const [editingStudent, setEditingStudent] = useState<StudentRow | null>(null)
   const [editSaving, setEditSaving] = useState(false)
 
-  // Marks uploader
+  // Shared student selector for Marks / Attendance / Documents
   const [selectedStudentId, setSelectedStudentId] = useState('')
+
+  // Marks uploader
   const [testTitle, setTestTitle] = useState('Test Series 1')
   const [subject, setSubject] = useState('Mathematics')
   const [marksObtained, setMarksObtained] = useState('')
@@ -101,18 +137,39 @@ export default function App() {
   const [remarks, setRemarks] = useState('')
   const [marksSavedMsg, setMarksSavedMsg] = useState('')
 
+  // Attendance & Schedule state
+  const [attDate, setAttDate] = useState(
+    () => new Date().toISOString().split('T')[0]
+  )
+  const [attSlot, setAttSlot] = useState(SCHEDULE_SLOTS[0])
+  const [attSubject, setAttSubject] = useState('Mathematics')
+  const [attStatus, setAttStatus] = useState<'Present' | 'Absent' | 'Late'>(
+    'Present'
+  )
+  const [attNote, setAttNote] = useState('')
+  const [attMsg, setAttMsg] = useState('')
+
+  // Document Upload state
+  const [docTitle, setDocTitle] = useState('')
+  const [docDesc, setDocDesc] = useState('')
+  const [docFile, setDocFile] = useState<File | null>(null)
+  const [docUploading, setDocUploading] = useState(false)
+  const [docMsg, setDocMsg] = useState('')
+
   // Manual password reset
   const [resetStudentId, setResetStudentId] = useState('')
   const [newPasswordInput, setNewPasswordInput] = useState('')
   const [resetMsg, setResetMsg] = useState('')
-  const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({})
+  const [visiblePasswords, setVisiblePasswords] = useState<
+    Record<string, boolean>
+  >({})
   const [copiedRowId, setCopiedRowId] = useState<string | null>(null)
 
   const fetchStudents = async () => {
     const { data, error } = await supabase
       .from('students')
       .select(
-        '*, exam_reports(id, student_id, test_title, subject, marks_obtained, max_marks, exam_date, remarks), student_credentials(issued_password)'
+        '*, exam_reports(id, student_id, test_title, subject, marks_obtained, max_marks, exam_date, remarks), student_credentials(issued_password), attendance_records(id, student_id, class_date, schedule_slot, subject, status, note), student_documents(id, student_id, title, description, file_name, file_path, file_size, created_at)'
       )
       .order('created_at', { ascending: false })
 
@@ -139,6 +196,12 @@ export default function App() {
           issued_password: issuedPassword,
           exam_reports: Array.isArray(row.exam_reports)
             ? (row.exam_reports as ExamReportRow[])
+            : [],
+          attendance_records: Array.isArray(row.attendance_records)
+            ? (row.attendance_records as AttendanceRow[])
+            : [],
+          student_documents: Array.isArray(row.student_documents)
+            ? (row.student_documents as StudentDocRow[])
             : [],
         }
       })
@@ -341,6 +404,103 @@ export default function App() {
     }
   }
 
+  const handleSaveAttendance = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!selectedStudentId) return
+
+    const { error } = await supabase.from('attendance_records').insert({
+      student_id: selectedStudentId,
+      class_date: attDate,
+      schedule_slot: attSlot,
+      subject: attSubject,
+      status: attStatus,
+      note: attNote.trim(),
+    })
+
+    if (error) {
+      setAttMsg(`Error: ${error.message}`)
+      return
+    }
+
+    setAttNote('')
+    setAttMsg(`Saved ${attStatus} attendance for ${attDate}!`)
+    await fetchStudents()
+    setTimeout(() => setAttMsg(''), 3000)
+  }
+
+  const handleDeleteAttendance = async (attId: string) => {
+    const { error } = await supabase
+      .from('attendance_records')
+      .delete()
+      .eq('id', attId)
+    if (!error) {
+      await fetchStudents()
+    }
+  }
+
+  const handleUploadDocument = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!selectedStudentId || !docTitle.trim() || !docFile) {
+      setDocMsg('Please select a student, enter a title, and choose a file.')
+      return
+    }
+
+    setDocUploading(true)
+    setDocMsg('')
+    try {
+      const safeName = docFile.name.replace(/[^a-zA-Z0-9._-]/g, '_')
+      const filePath = `${selectedStudentId}/${Date.now()}-${safeName}`
+
+      const { error: uploadErr } = await supabase.storage
+        .from('student-documents')
+        .upload(filePath, docFile, { upsert: false })
+
+      if (uploadErr) {
+        setDocMsg(`Upload failed: ${uploadErr.message}`)
+        return
+      }
+
+      const { error: dbErr } = await supabase.from('student_documents').insert({
+        student_id: selectedStudentId,
+        title: docTitle.trim(),
+        description: docDesc.trim(),
+        file_name: docFile.name,
+        file_path: filePath,
+        file_size: docFile.size,
+      })
+
+      if (dbErr) {
+        await supabase.storage.from('student-documents').remove([filePath])
+        setDocMsg(`Database error: ${dbErr.message}`)
+        return
+      }
+
+      setDocTitle('')
+      setDocDesc('')
+      setDocFile(null)
+      setDocMsg('Document uploaded securely for this student!')
+      await fetchStudents()
+      setTimeout(() => setDocMsg(''), 3500)
+    } finally {
+      setDocUploading(false)
+    }
+  }
+
+  const handleOpenDocument = async (doc: StudentDocRow) => {
+    const { data, error } = await supabase.storage
+      .from('student-documents')
+      .createSignedUrl(doc.file_path, 300)
+    if (!error && data?.signedUrl) {
+      window.open(data.signedUrl, '_blank', 'noopener,noreferrer')
+    }
+  }
+
+  const handleDeleteDocument = async (doc: StudentDocRow) => {
+    await supabase.storage.from('student-documents').remove([doc.file_path])
+    await supabase.from('student_documents').delete().eq('id', doc.id)
+    await fetchStudents()
+  }
+
   const handleManualPasswordReset = async (e: FormEvent) => {
     e.preventDefault()
     const target = students.find((s) => s.id === resetStudentId)
@@ -465,9 +625,7 @@ export default function App() {
     )
   }
 
-  const selectedStudentForMarks = students.find(
-    (s) => s.id === selectedStudentId
-  )
+  const activeStudent = students.find((s) => s.id === selectedStudentId)
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
@@ -478,7 +636,7 @@ export default function App() {
               Supabase Protected Teacher Console
             </p>
             <h1 className="text-xl font-bold text-white">
-              The Rankars Coaching Classes — Student &amp; Marks Manager
+              The Rankars Coaching Classes — Student, Attendance &amp; Docs Manager
             </h1>
           </div>
           <div className="flex items-center gap-3">
@@ -498,6 +656,7 @@ export default function App() {
       </header>
 
       <main className="max-w-6xl mx-auto px-4 sm:px-8 py-8 space-y-8">
+        {/* Tabs */}
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
@@ -509,7 +668,7 @@ export default function App() {
             }`}
           >
             <UserPlus className="w-4 h-4" aria-hidden="true" />
-            <span>Register Student &amp; Generate ID</span>
+            <span>Register Student</span>
           </button>
 
           <button
@@ -522,7 +681,33 @@ export default function App() {
             }`}
           >
             <FilePlus2 className="w-4 h-4" aria-hidden="true" />
-            <span>Upload &amp; Edit Test Marks</span>
+            <span>Test Marks</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('attendance')}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold cursor-pointer transition-colors ${
+              activeTab === 'attendance'
+                ? 'bg-amber-500 text-slate-950'
+                : 'bg-slate-900 text-slate-300 border border-slate-800 hover:border-slate-700'
+            }`}
+          >
+            <CalendarCheck className="w-4 h-4" aria-hidden="true" />
+            <span>Schedule &amp; Attendance</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('documents')}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold cursor-pointer transition-colors ${
+              activeTab === 'documents'
+                ? 'bg-amber-500 text-slate-950'
+                : 'bg-slate-900 text-slate-300 border border-slate-800 hover:border-slate-700'
+            }`}
+          >
+            <FileUp className="w-4 h-4" aria-hidden="true" />
+            <span>Upload Documents</span>
           </button>
 
           <button
@@ -535,10 +720,11 @@ export default function App() {
             }`}
           >
             <KeyRound className="w-4 h-4" aria-hidden="true" />
-            <span>Manual Password Change</span>
+            <span>Password Reset</span>
           </button>
         </div>
 
+        {/* TAB 1: Register */}
         {activeTab === 'register' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <form
@@ -731,6 +917,7 @@ export default function App() {
           </div>
         )}
 
+        {/* TAB 2: Marks */}
         {activeTab === 'marks' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <form
@@ -863,19 +1050,17 @@ export default function App() {
               )}
             </form>
 
-            {/* Existing Reports for Selected Student */}
             <div className="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
               <h2 className="text-lg font-bold text-white">
-                Uploaded Marks ({selectedStudentForMarks?.full_name || '—'})
+                Uploaded Marks ({activeStudent?.full_name || '—'})
               </h2>
-              {!selectedStudentForMarks ||
-              selectedStudentForMarks.exam_reports.length === 0 ? (
+              {!activeStudent || activeStudent.exam_reports.length === 0 ? (
                 <p className="text-xs text-slate-400">
                   No marks uploaded for this student yet.
                 </p>
               ) : (
                 <div className="space-y-2.5">
-                  {selectedStudentForMarks.exam_reports.map((rep) => (
+                  {activeStudent.exam_reports.map((rep) => (
                     <div
                       key={rep.id}
                       className="flex items-center justify-between gap-3 bg-slate-950 border border-slate-800 rounded-xl p-3.5 text-xs"
@@ -905,6 +1090,343 @@ export default function App() {
           </div>
         )}
 
+        {/* TAB 3: Daily Class Schedule & Attendance */}
+        {activeTab === 'attendance' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <form
+              onSubmit={handleSaveAttendance}
+              className="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4"
+            >
+              <h2 className="text-lg font-bold text-white">
+                Mark Daily Class Schedule &amp; Attendance
+              </h2>
+              {students.length === 0 ? (
+                <p className="text-sm text-amber-400">
+                  Please register at least one student first.
+                </p>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-300 mb-1">
+                        Select Student ID
+                      </label>
+                      <select
+                        value={selectedStudentId}
+                        onChange={(e) => setSelectedStudentId(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+                      >
+                        {students.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.full_name} ({s.login_id})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-300 mb-1">
+                        Class Date
+                      </label>
+                      <input
+                        type="date"
+                        value={attDate}
+                        onChange={(e) => setAttDate(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-300 mb-1">
+                        Schedule Slot
+                      </label>
+                      <select
+                        value={attSlot}
+                        onChange={(e) => setAttSlot(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+                      >
+                        {SCHEDULE_SLOTS.map((slot) => (
+                          <option key={slot} value={slot}>
+                            {slot}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-300 mb-1">
+                        Subject
+                      </label>
+                      <select
+                        value={attSubject}
+                        onChange={(e) => setAttSubject(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+                      >
+                        {SUBJECTS_ALL.map((sub) => (
+                          <option key={sub} value={sub}>
+                            {sub}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="block text-xs font-semibold text-slate-300 mb-1.5">
+                      Attendance Status
+                    </span>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(['Present', 'Absent', 'Late'] as const).map((st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() => setAttStatus(st)}
+                          className={`py-2.5 rounded-xl text-xs font-bold border cursor-pointer transition-colors ${
+                            attStatus === st
+                              ? st === 'Present'
+                                ? 'bg-emerald-500 text-slate-950 border-emerald-500'
+                                : st === 'Late'
+                                  ? 'bg-amber-500 text-slate-950 border-amber-500'
+                                  : 'bg-red-500 text-white border-red-500'
+                              : 'bg-slate-950 text-slate-300 border-slate-700'
+                          }`}
+                        >
+                          {st}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">
+                      Classwork / Homework Note
+                    </label>
+                    <input
+                      type="text"
+                      value={attNote}
+                      onChange={(e) => setAttNote(e.target.value)}
+                      placeholder="e.g. Completed Ex 4.2, bring graph book next class"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+                    />
+                  </div>
+
+                  {attMsg && (
+                    <p className="text-xs font-bold text-emerald-400">
+                      {attMsg}
+                    </p>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="w-full py-3 rounded-xl bg-amber-500 text-slate-950 text-sm font-bold hover:bg-amber-400 transition-colors cursor-pointer"
+                  >
+                    Save Schedule &amp; Attendance
+                  </button>
+                </>
+              )}
+            </form>
+
+            <div className="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
+              <h2 className="text-lg font-bold text-white">
+                Attendance Log ({activeStudent?.full_name || '—'})
+              </h2>
+              {!activeStudent ||
+              activeStudent.attendance_records.length === 0 ? (
+                <p className="text-xs text-slate-400">
+                  No attendance records yet for this student.
+                </p>
+              ) : (
+                <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
+                  {activeStudent.attendance_records.map((att) => (
+                    <div
+                      key={att.id}
+                      className="flex items-center justify-between gap-3 bg-slate-950 border border-slate-800 rounded-xl p-3.5 text-xs"
+                    >
+                      <div>
+                        <p className="font-bold text-white">
+                          {att.class_date} • {att.schedule_slot} •{' '}
+                          <span
+                            className={
+                              att.status === 'Present'
+                                ? 'text-emerald-400'
+                                : att.status === 'Late'
+                                  ? 'text-amber-400'
+                                  : 'text-red-400'
+                            }
+                          >
+                            {att.status}
+                          </span>
+                        </p>
+                        <p className="text-slate-400 mt-0.5">
+                          {att.subject}
+                          {att.note ? ` — ${att.note}` : ''}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteAttendance(att.id)}
+                        aria-label="Delete attendance record"
+                        className="p-2 rounded-lg text-red-400 hover:bg-red-950/60 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: Individual Student Documents Upload */}
+        {activeTab === 'documents' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <form
+              onSubmit={handleUploadDocument}
+              className="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4"
+            >
+              <h2 className="text-lg font-bold text-white">
+                Upload Document for Individual Student
+              </h2>
+              {students.length === 0 ? (
+                <p className="text-sm text-amber-400">
+                  Please register at least one student first.
+                </p>
+              ) : (
+                <>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">
+                      Select Student ID
+                    </label>
+                    <select
+                      value={selectedStudentId}
+                      onChange={(e) => setSelectedStudentId(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+                    >
+                      {students.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.full_name} ({s.login_id})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">
+                      Document Title
+                    </label>
+                    <input
+                      type="text"
+                      value={docTitle}
+                      onChange={(e) => setDocTitle(e.target.value)}
+                      placeholder="e.g. Quadratic Equations Worksheet + Answer Key"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">
+                      Description / Instructions for Student
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={docDesc}
+                      onChange={(e) => setDocDesc(e.target.value)}
+                      placeholder="Explain what the student should study or solve from this file..."
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">
+                      Select File (PDF, Image, Word)
+                    </label>
+                    <input
+                      type="file"
+                      accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx"
+                      onChange={(e) => setDocFile(e.target.files?.[0] || null)}
+                      className="w-full text-xs text-slate-300 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:bg-slate-800 file:text-amber-400 file:font-bold hover:file:bg-slate-700 cursor-pointer"
+                    />
+                  </div>
+
+                  {docMsg && (
+                    <p className="text-xs font-bold text-emerald-400">
+                      {docMsg}
+                    </p>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={docUploading}
+                    className="w-full py-3 rounded-xl bg-amber-500 text-slate-950 text-sm font-bold hover:bg-amber-400 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {docUploading
+                      ? 'Uploading to Private Storage...'
+                      : 'Upload Document to Student Portal'}
+                  </button>
+                </>
+              )}
+            </form>
+
+            <div className="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
+              <h2 className="text-lg font-bold text-white">
+                Uploaded Documents ({activeStudent?.full_name || '—'})
+              </h2>
+              {!activeStudent ||
+              activeStudent.student_documents.length === 0 ? (
+                <p className="text-xs text-slate-400">
+                  No documents uploaded for this student yet.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {activeStudent.student_documents.map((doc) => (
+                    <div
+                      key={doc.id}
+                      className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <p className="text-sm font-bold text-white">
+                            {doc.title}
+                          </p>
+                          <p className="text-[11px] text-slate-400 mt-0.5">
+                            {doc.file_name} •{' '}
+                            {Math.max(1, Math.round(doc.file_size / 1024))} KB
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenDocument(doc)}
+                            aria-label={`Open ${doc.title}`}
+                            className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 cursor-pointer"
+                          >
+                            <Download className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteDocument(doc)}
+                            aria-label={`Delete ${doc.title}`}
+                            className="p-2 rounded-lg text-red-400 hover:bg-red-950/60 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                      {doc.description && (
+                        <p className="text-xs text-slate-300 leading-relaxed">
+                          {doc.description}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 5: Password Reset */}
         {activeTab === 'passwords' && (
           <form
             onSubmit={handleManualPasswordReset}
@@ -977,6 +1499,7 @@ export default function App() {
           </form>
         )}
 
+        {/* Directory */}
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
           <div className="flex items-center gap-2">
             <Users className="w-5 h-5 text-amber-400" aria-hidden="true" />
@@ -991,15 +1514,14 @@ export default function App() {
             </p>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse min-w-[700px] text-xs sm:text-sm">
+              <table className="w-full text-left border-collapse min-w-[760px] text-xs sm:text-sm">
                 <thead>
                   <tr className="border-b border-slate-800 text-slate-400 uppercase text-xs">
                     <th className="py-2.5 px-3">Login ID</th>
                     <th className="py-2.5 px-3">Password</th>
                     <th className="py-2.5 px-3">Name</th>
                     <th className="py-2.5 px-3">Class / Board</th>
-                    <th className="py-2.5 px-3">Phone / Guardian</th>
-                    <th className="py-2.5 px-3">Reports</th>
+                    <th className="py-2.5 px-3">Data</th>
                     <th className="py-2.5 px-3">Edit</th>
                   </tr>
                 </thead>
@@ -1067,11 +1589,10 @@ export default function App() {
                         <td className="py-3 px-3 text-slate-300">
                           Class {s.class_level} • {s.board}
                         </td>
-                        <td className="py-3 px-3 text-slate-400">
-                          {s.phone_number} / {s.guardian_number}
-                        </td>
-                        <td className="py-3 px-3 font-semibold text-emerald-400">
-                          {s.exam_reports.length} uploaded
+                        <td className="py-3 px-3 text-xs text-slate-300">
+                          {s.exam_reports.length} Marks •{' '}
+                          {s.attendance_records.length} Att •{' '}
+                          {s.student_documents.length} Docs
                         </td>
                         <td className="py-3 px-3">
                           <button
