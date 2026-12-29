@@ -13,6 +13,7 @@ import {
   Lock,
   LogOut,
   MessageCircle,
+  MessageSquare,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -55,6 +56,16 @@ interface StudentDocRow {
   created_at: string
 }
 
+interface StudentMessageRow {
+  id: string
+  student_id: string
+  sender_label: string
+  subject: string
+  message: string
+  is_read: boolean
+  created_at: string
+}
+
 interface StudentRow {
   id: string
   auth_user_id: string
@@ -69,6 +80,7 @@ interface StudentRow {
   exam_reports: ExamReportRow[]
   attendance_records: AttendanceRow[]
   student_documents: StudentDocRow[]
+  student_messages: StudentMessageRow[]
 }
 
 const SUBJECTS_ALL = [
@@ -99,7 +111,7 @@ export default function App() {
 
   const [students, setStudents] = useState<StudentRow[]>([])
   const [activeTab, setActiveTab] = useState<
-    'register' | 'marks' | 'attendance' | 'documents' | 'passwords'
+    'register' | 'marks' | 'attendance' | 'documents' | 'messages' | 'passwords'
   >('register')
 
   // Register student form
@@ -119,9 +131,18 @@ export default function App() {
   } | null>(null)
   const [copied, setCopied] = useState(false)
 
-  // Edit Student Modal
+  // Edit & Delete Student Modal
   const [editingStudent, setEditingStudent] = useState<StudentRow | null>(null)
   const [editSaving, setEditSaving] = useState(false)
+  const [confirmDeleteStudent, setConfirmDeleteStudent] =
+    useState<StudentRow | null>(null)
+  const [deletingStudent, setDeletingStudent] = useState(false)
+
+  // Anonymous / Private Message state
+  const [msgSenderLabel, setMsgSenderLabel] = useState('Anonymous Mentor')
+  const [msgSubject, setMsgSubject] = useState('')
+  const [msgBody, setMsgBody] = useState('')
+  const [msgStatus, setMsgStatus] = useState('')
 
   // Shared student selector for Marks / Attendance / Documents
   const [selectedStudentId, setSelectedStudentId] = useState('')
@@ -169,7 +190,7 @@ export default function App() {
     const { data, error } = await supabase
       .from('students')
       .select(
-        '*, exam_reports(id, student_id, test_title, subject, marks_obtained, max_marks, exam_date, remarks), student_credentials(issued_password), attendance_records(id, student_id, class_date, schedule_slot, subject, status, note), student_documents(id, student_id, title, description, file_name, file_path, file_size, created_at)'
+        '*, exam_reports(id, student_id, test_title, subject, marks_obtained, max_marks, exam_date, remarks), student_credentials(issued_password), attendance_records(id, student_id, class_date, schedule_slot, subject, status, note), student_documents(id, student_id, title, description, file_name, file_path, file_size, created_at), student_messages(id, student_id, sender_label, subject, message, is_read, created_at)'
       )
       .order('created_at', { ascending: false })
 
@@ -202,6 +223,9 @@ export default function App() {
             : [],
           student_documents: Array.isArray(row.student_documents)
             ? (row.student_documents as StudentDocRow[])
+            : [],
+          student_messages: Array.isArray(row.student_messages)
+            ? (row.student_messages as StudentMessageRow[])
             : [],
         }
       })
@@ -501,6 +525,63 @@ export default function App() {
     await fetchStudents()
   }
 
+  const handleSendMessage = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!selectedStudentId || !msgSubject.trim() || !msgBody.trim()) {
+      setMsgStatus('Please select a student and enter subject & message.')
+      return
+    }
+
+    const { error } = await supabase.from('student_messages').insert({
+      student_id: selectedStudentId,
+      sender_label: msgSenderLabel.trim() || 'Anonymous Notice',
+      subject: msgSubject.trim(),
+      message: msgBody.trim(),
+    })
+
+    if (error) {
+      setMsgStatus(`Error: ${error.message}`)
+      return
+    }
+
+    setMsgSubject('')
+    setMsgBody('')
+    setMsgStatus('Private message delivered to student portal!')
+    await fetchStudents()
+    setTimeout(() => setMsgStatus(''), 3000)
+  }
+
+  const handleDeleteMessage = async (msgId: string) => {
+    await supabase.from('student_messages').delete().eq('id', msgId)
+    await fetchStudents()
+  }
+
+  const handleConfirmDeleteStudent = async () => {
+    if (!confirmDeleteStudent) return
+    setDeletingStudent(true)
+    try {
+      const { error } = await supabase.functions.invoke('teacher-admin', {
+        body: {
+          action: 'delete-student',
+          studentId: confirmDeleteStudent.id,
+          authUserId: confirmDeleteStudent.auth_user_id,
+        },
+      })
+      if (!error) {
+        if (selectedStudentId === confirmDeleteStudent.id) {
+          setSelectedStudentId('')
+        }
+        if (resetStudentId === confirmDeleteStudent.id) {
+          setResetStudentId('')
+        }
+        setConfirmDeleteStudent(null)
+        await fetchStudents()
+      }
+    } finally {
+      setDeletingStudent(false)
+    }
+  }
+
   const handleManualPasswordReset = async (e: FormEvent) => {
     e.preventDefault()
     const target = students.find((s) => s.id === resetStudentId)
@@ -708,6 +789,19 @@ export default function App() {
           >
             <FileUp className="w-4 h-4" aria-hidden="true" />
             <span>Upload Documents</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('messages')}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold cursor-pointer transition-colors ${
+              activeTab === 'messages'
+                ? 'bg-amber-500 text-slate-950'
+                : 'bg-slate-900 text-slate-300 border border-slate-800 hover:border-slate-700'
+            }`}
+          >
+            <MessageSquare className="w-4 h-4" aria-hidden="true" />
+            <span>Anonymous Message</span>
           </button>
 
           <button
@@ -1426,7 +1520,145 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 5: Password Reset */}
+        {/* TAB 5: Anonymous / Private Message */}
+        {activeTab === 'messages' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <form
+              onSubmit={handleSendMessage}
+              className="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4"
+            >
+              <h2 className="text-lg font-bold text-white">
+                Send Anonymous / Private Message to Student
+              </h2>
+              {students.length === 0 ? (
+                <p className="text-sm text-amber-400">
+                  Please register at least one student first.
+                </p>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-300 mb-1">
+                        Select Student ID
+                      </label>
+                      <select
+                        value={selectedStudentId}
+                        onChange={(e) => setSelectedStudentId(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+                      >
+                        {students.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.full_name} ({s.login_id})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-300 mb-1">
+                        Sender Identity
+                      </label>
+                      <select
+                        value={msgSenderLabel}
+                        onChange={(e) => setMsgSenderLabel(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+                      >
+                        <option value="Anonymous Mentor">Anonymous Mentor</option>
+                        <option value="Private Notice">Private Notice</option>
+                        <option value="Academic Feedback">Academic Feedback</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">
+                      Subject
+                    </label>
+                    <input
+                      type="text"
+                      value={msgSubject}
+                      onChange={(e) => setMsgSubject(e.target.value)}
+                      placeholder="e.g. Focus Areas for Next Weekly Test"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">
+                      Message
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={msgBody}
+                      onChange={(e) => setMsgBody(e.target.value)}
+                      placeholder="Write a private message visible only inside this student's portal..."
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+                    />
+                  </div>
+
+                  {msgStatus && (
+                    <p className="text-xs font-bold text-emerald-400">
+                      {msgStatus}
+                    </p>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="w-full py-3 rounded-xl bg-amber-500 text-slate-950 text-sm font-bold hover:bg-amber-400 transition-colors cursor-pointer"
+                  >
+                    Send Private Message
+                  </button>
+                </>
+              )}
+            </form>
+
+            <div className="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
+              <h2 className="text-lg font-bold text-white">
+                Sent Messages ({activeStudent?.full_name || '—'})
+              </h2>
+              {!activeStudent || activeStudent.student_messages.length === 0 ? (
+                <p className="text-xs text-slate-400">
+                  No messages sent to this student yet.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {activeStudent.student_messages.map((m) => (
+                    <div
+                      key={m.id}
+                      className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-1.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <span className="inline-block px-2 py-0.5 rounded bg-amber-500/15 text-amber-400 text-[10px] font-bold uppercase">
+                            {m.sender_label}
+                          </span>
+                          <p className="text-sm font-bold text-white mt-1">
+                            {m.subject}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteMessage(m.id)}
+                          aria-label="Delete message"
+                          className="p-1.5 rounded-lg text-red-400 hover:bg-red-950/60 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        {m.message}
+                      </p>
+                      <p className="text-[10px] text-slate-500">
+                        {m.is_read ? 'Read by student ✓' : 'Unread'}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 6: Password Reset */}
         {activeTab === 'passwords' && (
           <form
             onSubmit={handleManualPasswordReset}
@@ -1522,7 +1754,7 @@ export default function App() {
                     <th className="py-2.5 px-3">Name</th>
                     <th className="py-2.5 px-3">Class / Board</th>
                     <th className="py-2.5 px-3">Data</th>
-                    <th className="py-2.5 px-3">Edit</th>
+                    <th className="py-2.5 px-3">Edit / Remove</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/80">
@@ -1595,14 +1827,25 @@ export default function App() {
                           {s.student_documents.length} Docs
                         </td>
                         <td className="py-3 px-3">
-                          <button
-                            type="button"
-                            onClick={() => setEditingStudent(s)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold cursor-pointer"
-                          >
-                            <Edit3 className="w-3.5 h-3.5 text-amber-400" />
-                            <span>Edit</span>
-                          </button>
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditingStudent(s)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5 text-amber-400" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteStudent(s)}
+                              aria-label={`Remove ${s.full_name}`}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-950/60 hover:bg-red-900/70 text-red-300 text-xs font-semibold cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Remove</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     )
@@ -1763,6 +2006,51 @@ export default function App() {
               {editSaving ? 'Saving Changes...' : 'Save Student Details'}
             </button>
           </form>
+        </div>
+      )}
+
+      {/* Confirm Remove Student Modal */}
+      {confirmDeleteStudent && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            onClick={() => setConfirmDeleteStudent(null)}
+            className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs"
+          />
+          <div className="relative z-10 w-full max-w-md bg-slate-900 border border-red-800/60 rounded-2xl p-6 space-y-4 shadow-2xl">
+            <h3 className="text-lg font-bold text-white">
+              Remove Student Account?
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+              This will permanently remove{' '}
+              <strong className="text-white">
+                {confirmDeleteStudent.full_name}
+              </strong>{' '}
+              (<code className="text-amber-400">{confirmDeleteStudent.login_id}</code>)
+              along with their login access, marks, attendance, documents, and
+              messages.
+            </p>
+            <div className="flex gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteStudent(null)}
+                className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingStudent}
+                onClick={handleConfirmDeleteStudent}
+                className="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+              >
+                {deletingStudent ? 'Removing...' : 'Yes, Remove Student'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
