@@ -78,6 +78,7 @@ interface StudentRow {
   phone_number: string
   guardian_number: string
   can_message_teacher: boolean
+  deleted_at: string | null
   issued_password: string | null
   exam_reports: ExamReportRow[]
   attendance_records: AttendanceRow[]
@@ -112,8 +113,15 @@ export default function App() {
   const [signingIn, setSigningIn] = useState(false)
 
   const [students, setStudents] = useState<StudentRow[]>([])
+  const [deletedStudents, setDeletedStudents] = useState<StudentRow[]>([])
   const [activeTab, setActiveTab] = useState<
-    'register' | 'marks' | 'attendance' | 'documents' | 'messages' | 'passwords'
+    | 'register'
+    | 'marks'
+    | 'attendance'
+    | 'documents'
+    | 'messages'
+    | 'passwords'
+    | 'recycle-bin'
   >('register')
 
   // Register student form
@@ -133,12 +141,13 @@ export default function App() {
   } | null>(null)
   const [copied, setCopied] = useState(false)
 
-  // Edit & Delete Student Modal
+  // Edit & Recycle Bin Student Modal
   const [editingStudent, setEditingStudent] = useState<StudentRow | null>(null)
   const [editSaving, setEditSaving] = useState(false)
-  const [confirmDeleteStudent, setConfirmDeleteStudent] =
-    useState<StudentRow | null>(null)
-  const [deletingStudent, setDeletingStudent] = useState(false)
+  const [confirmMoveToBin, setConfirmMoveToBin] = useState(false)
+  const [movingToBin, setMovingToBin] = useState(false)
+  const [selectedBinIds, setSelectedBinIds] = useState<string[]>([])
+  const [binDeleting, setBinDeleting] = useState(false)
 
   // Anonymous / Private Message state
   const [msgSenderLabel, setMsgSenderLabel] = useState('Anonymous Mentor')
@@ -217,6 +226,7 @@ export default function App() {
           phone_number: String(row.phone_number),
           guardian_number: String(row.guardian_number),
           can_message_teacher: Boolean(row.can_message_teacher),
+          deleted_at: row.deleted_at ? String(row.deleted_at) : null,
           issued_password: issuedPassword,
           exam_reports: Array.isArray(row.exam_reports)
             ? (row.exam_reports as ExamReportRow[])
@@ -232,10 +242,27 @@ export default function App() {
             : [],
         }
       })
-      setStudents(formatted)
-      if (formatted.length > 0) {
-        setSelectedStudentId((prev) => prev || formatted[0].id)
-        setResetStudentId((prev) => prev || formatted[0].id)
+      const active = formatted.filter((s) => !s.deleted_at)
+      const binned = formatted
+        .filter((s) => Boolean(s.deleted_at))
+        .sort((a, b) =>
+          (b.deleted_at || '').localeCompare(a.deleted_at || '')
+        )
+      setStudents(active)
+      setDeletedStudents(binned)
+      setSelectedBinIds((prev) =>
+        prev.filter((id) => binned.some((b) => b.id === id))
+      )
+      if (active.length > 0) {
+        setSelectedStudentId((prev) =>
+          active.some((a) => a.id === prev) ? prev : active[0].id
+        )
+        setResetStudentId((prev) =>
+          active.some((a) => a.id === prev) ? prev : active[0].id
+        )
+      } else {
+        setSelectedStudentId('')
+        setResetStudentId('')
       }
     }
   }
@@ -581,29 +608,72 @@ export default function App() {
     }
   }
 
-  const handleConfirmDeleteStudent = async () => {
-    if (!confirmDeleteStudent) return
-    setDeletingStudent(true)
+  const handleMoveStudentToBin = async () => {
+    if (!editingStudent || !confirmMoveToBin) return
+    setMovingToBin(true)
     try {
-      const { error } = await supabase.functions.invoke('teacher-admin', {
-        body: {
-          action: 'delete-student',
-          studentId: confirmDeleteStudent.id,
-          authUserId: confirmDeleteStudent.auth_user_id,
-        },
-      })
+      const { error } = await supabase
+        .from('students')
+        .update({ deleted_at: new Date().toISOString() })
+        .eq('id', editingStudent.id)
       if (!error) {
-        if (selectedStudentId === confirmDeleteStudent.id) {
-          setSelectedStudentId('')
-        }
-        if (resetStudentId === confirmDeleteStudent.id) {
-          setResetStudentId('')
-        }
-        setConfirmDeleteStudent(null)
+        setEditingStudent(null)
+        setConfirmMoveToBin(false)
         await fetchStudents()
       }
     } finally {
-      setDeletingStudent(false)
+      setMovingToBin(false)
+    }
+  }
+
+  const handleRestoreStudent = async (studentId: string) => {
+    const { error } = await supabase
+      .from('students')
+      .update({ deleted_at: null })
+      .eq('id', studentId)
+    if (!error) {
+      await fetchStudents()
+    }
+  }
+
+  const toggleBinSelection = (studentId: string) => {
+    setSelectedBinIds((prev) =>
+      prev.includes(studentId)
+        ? prev.filter((id) => id !== studentId)
+        : [...prev, studentId]
+    )
+  }
+
+  const toggleSelectAllBin = () => {
+    if (
+      deletedStudents.length > 0 &&
+      selectedBinIds.length === deletedStudents.length
+    ) {
+      setSelectedBinIds([])
+    } else {
+      setSelectedBinIds(deletedStudents.map((s) => s.id))
+    }
+  }
+
+  const handlePermanentDeleteSelected = async () => {
+    if (selectedBinIds.length === 0) return
+    setBinDeleting(true)
+    try {
+      for (const id of selectedBinIds) {
+        const target = deletedStudents.find((s) => s.id === id)
+        if (!target) continue
+        await supabase.functions.invoke('teacher-admin', {
+          body: {
+            action: 'delete-student',
+            studentId: target.id,
+            authUserId: target.auth_user_id,
+          },
+        })
+      }
+      setSelectedBinIds([])
+      await fetchStudents()
+    } finally {
+      setBinDeleting(false)
     }
   }
 
@@ -840,6 +910,19 @@ export default function App() {
           >
             <KeyRound className="w-4 h-4" aria-hidden="true" />
             <span>Password Reset</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('recycle-bin')}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold cursor-pointer transition-colors ${
+              activeTab === 'recycle-bin'
+                ? 'bg-red-500 text-white'
+                : 'bg-slate-900 text-red-300 border border-red-900/50 hover:border-red-700'
+            }`}
+          >
+            <Trash2 className="w-4 h-4" aria-hidden="true" />
+            <span>Recycle Bin ({deletedStudents.length})</span>
           </button>
         </div>
 
@@ -1803,6 +1886,129 @@ export default function App() {
           </form>
         )}
 
+        {/* TAB 7: Recycle Bin */}
+        {activeTab === 'recycle-bin' && (
+          <div className="bg-slate-900 border border-red-900/40 rounded-2xl p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-white flex items-center gap-2">
+                  <Trash2 className="w-5 h-5 text-red-400" aria-hidden="true" />
+                  <span>Recycle Bin — Deleted Students</span>
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Tick students manually or click Select All, then permanently
+                  delete them, or restore a student back to active directory.
+                </p>
+              </div>
+
+              {deletedStudents.length > 0 && (
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-semibold text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={
+                        deletedStudents.length > 0 &&
+                        selectedBinIds.length === deletedStudents.length
+                      }
+                      onChange={toggleSelectAllBin}
+                      className="w-4 h-4 accent-red-500 cursor-pointer"
+                    />
+                    <span>
+                      Select All ({selectedBinIds.length}/
+                      {deletedStudents.length})
+                    </span>
+                  </label>
+
+                  <button
+                    type="button"
+                    disabled={selectedBinIds.length === 0 || binDeleting}
+                    onClick={handlePermanentDeleteSelected}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>
+                      {binDeleting
+                        ? 'Deleting Permanently...'
+                        : `Delete Selected (${selectedBinIds.length})`}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {deletedStudents.length === 0 ? (
+              <p className="text-xs text-slate-400 py-6 text-center">
+                Recycle Bin is empty.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse min-w-[760px] text-xs sm:text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-slate-400 uppercase text-xs">
+                      <th className="py-2.5 px-3 w-10">Tick</th>
+                      <th className="py-2.5 px-3">Student</th>
+                      <th className="py-2.5 px-3">Login ID</th>
+                      <th className="py-2.5 px-3">Class / Board</th>
+                      <th className="py-2.5 px-3">Deleted Date &amp; Time</th>
+                      <th className="py-2.5 px-3">Restore</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/80">
+                    {deletedStudents.map((s) => {
+                      const checked = selectedBinIds.includes(s.id)
+                      const deletedFormatted = s.deleted_at
+                        ? new Date(s.deleted_at).toLocaleString('en-IN', {
+                            dateStyle: 'medium',
+                            timeStyle: 'medium',
+                          })
+                        : '—'
+                      return (
+                        <tr
+                          key={s.id}
+                          className={
+                            checked ? 'bg-red-950/25' : 'hover:bg-slate-800/30'
+                          }
+                        >
+                          <td className="py-3 px-3">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleBinSelection(s.id)}
+                              aria-label={`Select ${s.full_name} for deletion`}
+                              className="w-4 h-4 accent-red-500 cursor-pointer"
+                            />
+                          </td>
+                          <td className="py-3 px-3 font-semibold text-white">
+                            {s.full_name}
+                          </td>
+                          <td className="py-3 px-3 font-mono text-amber-400 font-bold">
+                            {s.login_id}
+                          </td>
+                          <td className="py-3 px-3 text-slate-300">
+                            Class {s.class_level} • {s.board}
+                          </td>
+                          <td className="py-3 px-3 text-xs text-red-300 font-medium">
+                            {deletedFormatted}
+                          </td>
+                          <td className="py-3 px-3">
+                            <button
+                              type="button"
+                              onClick={() => handleRestoreStudent(s.id)}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-bold cursor-pointer"
+                            >
+                              Restore
+                            </button>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Directory */}
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
           <div className="flex items-center gap-2">
@@ -1827,7 +2033,7 @@ export default function App() {
                     <th className="py-2.5 px-3">Class / Board</th>
                     <th className="py-2.5 px-3">Data</th>
                     <th className="py-2.5 px-3">Send Msg Access</th>
-                    <th className="py-2.5 px-3">Edit / Remove</th>
+                    <th className="py-2.5 px-3">Edit</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/80">
@@ -1913,25 +2119,17 @@ export default function App() {
                           </button>
                         </td>
                         <td className="py-3 px-3">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setEditingStudent(s)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold cursor-pointer"
-                            >
-                              <Edit3 className="w-3.5 h-3.5 text-amber-400" />
-                              <span>Edit</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteStudent(s)}
-                              aria-label={`Remove ${s.full_name}`}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-950/60 hover:bg-red-900/70 text-red-300 text-xs font-semibold cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>Remove</span>
-                            </button>
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingStudent(s)
+                              setConfirmMoveToBin(false)
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5 text-amber-400" />
+                            <span>Edit</span>
+                          </button>
                         </td>
                       </tr>
                     )
@@ -1943,33 +2141,37 @@ export default function App() {
         </div>
       </main>
 
-      {/* Edit Student Modal */}
+      {/* Edit Student Modal (with Separate Confirm-then-Delete Box) */}
       {editingStudent && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto"
           role="dialog"
           aria-modal="true"
         >
           <div
-            onClick={() => setEditingStudent(null)}
+            onClick={() => {
+              setEditingStudent(null)
+              setConfirmMoveToBin(false)
+            }}
             className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs"
           />
-          <form
-            onSubmit={handleSaveStudentEdit}
-            className="relative z-10 w-full max-w-lg bg-slate-900 border border-slate-700 rounded-2xl p-6 space-y-4 shadow-2xl"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-bold text-white">
-                Edit Student ({editingStudent.login_id})
-              </h3>
-              <button
-                type="button"
-                onClick={() => setEditingStudent(null)}
-                className="p-1.5 rounded-lg hover:bg-slate-800 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+          <div className="relative z-10 w-full max-w-lg bg-slate-900 border border-slate-700 rounded-2xl p-6 space-y-5 shadow-2xl my-auto">
+            <form onSubmit={handleSaveStudentEdit} className="space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-lg font-bold text-white">
+                  Edit Student ({editingStudent.login_id})
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingStudent(null)
+                    setConfirmMoveToBin(false)
+                  }}
+                  className="p-1.5 rounded-lg hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -2084,56 +2286,52 @@ export default function App() {
               />
             </div>
 
-            <button
-              type="submit"
-              disabled={editSaving}
-              className="w-full py-3 rounded-xl bg-amber-500 text-slate-950 text-sm font-bold hover:bg-amber-400 cursor-pointer disabled:opacity-60"
-            >
-              {editSaving ? 'Saving Changes...' : 'Save Student Details'}
-            </button>
-          </form>
-        </div>
-      )}
-
-      {/* Confirm Remove Student Modal */}
-      {confirmDeleteStudent && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div
-            onClick={() => setConfirmDeleteStudent(null)}
-            className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs"
-          />
-          <div className="relative z-10 w-full max-w-md bg-slate-900 border border-red-800/60 rounded-2xl p-6 space-y-4 shadow-2xl">
-            <h3 className="text-lg font-bold text-white">
-              Remove Student Account?
-            </h3>
-            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              This will permanently remove{' '}
-              <strong className="text-white">
-                {confirmDeleteStudent.full_name}
-              </strong>{' '}
-              (<code className="text-amber-400">{confirmDeleteStudent.login_id}</code>)
-              along with their login access, marks, attendance, documents, and
-              messages.
-            </p>
-            <div className="flex gap-3 pt-2">
               <button
-                type="button"
-                onClick={() => setConfirmDeleteStudent(null)}
-                className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold cursor-pointer"
+                type="submit"
+                disabled={editSaving}
+                className="w-full py-3 rounded-xl bg-amber-500 text-slate-950 text-sm font-bold hover:bg-amber-400 cursor-pointer disabled:opacity-60"
               >
-                Cancel
+                {editSaving ? 'Saving Changes...' : 'Save Student Details'}
               </button>
+            </form>
+
+            {/* Separate Box: Confirm First, Then Delete to Recycle Bin */}
+            <div className="bg-red-950/30 border border-red-800/60 rounded-xl p-4 space-y-3">
+              <div className="flex items-center gap-2 text-red-300">
+                <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <h4 className="text-xs sm:text-sm font-bold uppercase tracking-wider">
+                  Remove Student Profile
+                </h4>
+              </div>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Moving this student to the Recycle Bin immediately disables
+                their Student Portal access. You can restore or permanently
+                delete them later from the Recycle Bin.
+              </p>
+              <label className="flex items-start gap-2.5 text-xs text-slate-200 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={confirmMoveToBin}
+                  onChange={(e) => setConfirmMoveToBin(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 accent-red-500 cursor-pointer"
+                />
+                <span>
+                  Confirm: I want to remove{' '}
+                  <strong className="text-white">
+                    {editingStudent.full_name}
+                  </strong>{' '}
+                  and move them to the Recycle Bin.
+                </span>
+              </label>
               <button
                 type="button"
-                disabled={deletingStudent}
-                onClick={handleConfirmDeleteStudent}
-                className="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                disabled={!confirmMoveToBin || movingToBin}
+                onClick={handleMoveStudentToBin}
+                className="w-full py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                {deletingStudent ? 'Removing...' : 'Yes, Remove Student'}
+                {movingToBin
+                  ? 'Moving to Recycle Bin...'
+                  : 'Delete (Move to Recycle Bin)'}
               </button>
             </div>
           </div>
