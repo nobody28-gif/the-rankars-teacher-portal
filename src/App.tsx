@@ -3,6 +3,8 @@ import {
   Check,
   Copy,
   Edit3,
+  Eye,
+  EyeOff,
   FilePlus2,
   KeyRound,
   Lock,
@@ -39,6 +41,7 @@ interface StudentRow {
   address: string
   phone_number: string
   guardian_number: string
+  issued_password: string | null
   exam_reports: ExamReportRow[]
 }
 
@@ -102,30 +105,43 @@ export default function App() {
   const [resetStudentId, setResetStudentId] = useState('')
   const [newPasswordInput, setNewPasswordInput] = useState('')
   const [resetMsg, setResetMsg] = useState('')
+  const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({})
+  const [copiedRowId, setCopiedRowId] = useState<string | null>(null)
 
   const fetchStudents = async () => {
     const { data, error } = await supabase
       .from('students')
       .select(
-        '*, exam_reports(id, student_id, test_title, subject, marks_obtained, max_marks, exam_date, remarks)'
+        '*, exam_reports(id, student_id, test_title, subject, marks_obtained, max_marks, exam_date, remarks), student_credentials(issued_password)'
       )
       .order('created_at', { ascending: false })
 
     if (!error && data) {
-      const formatted: StudentRow[] = data.map((row: Record<string, unknown>) => ({
-        id: String(row.id),
-        auth_user_id: String(row.auth_user_id),
-        login_id: String(row.login_id),
-        full_name: String(row.full_name),
-        class_level: Number(row.class_level),
-        board: row.board as StudentRow['board'],
-        address: String(row.address),
-        phone_number: String(row.phone_number),
-        guardian_number: String(row.guardian_number),
-        exam_reports: Array.isArray(row.exam_reports)
-          ? (row.exam_reports as ExamReportRow[])
-          : [],
-      }))
+      const formatted: StudentRow[] = data.map((row: Record<string, unknown>) => {
+        const creds = row.student_credentials as
+          | { issued_password?: string }
+          | Array<{ issued_password?: string }>
+          | null
+        const issuedPassword = Array.isArray(creds)
+          ? creds[0]?.issued_password ?? null
+          : creds?.issued_password ?? null
+
+        return {
+          id: String(row.id),
+          auth_user_id: String(row.auth_user_id),
+          login_id: String(row.login_id),
+          full_name: String(row.full_name),
+          class_level: Number(row.class_level),
+          board: row.board as StudentRow['board'],
+          address: String(row.address),
+          phone_number: String(row.phone_number),
+          guardian_number: String(row.guardian_number),
+          issued_password: issuedPassword,
+          exam_reports: Array.isArray(row.exam_reports)
+            ? (row.exam_reports as ExamReportRow[])
+            : [],
+        }
+      })
       setStudents(formatted)
       if (formatted.length > 0) {
         setSelectedStudentId((prev) => prev || formatted[0].id)
@@ -349,6 +365,7 @@ export default function App() {
 
     setResetMsg(`Password updated securely to: ${newPasswordInput.trim()}`)
     setNewPasswordInput('')
+    await fetchStudents()
   }
 
   if (checkingAuth) {
@@ -978,6 +995,7 @@ export default function App() {
                 <thead>
                   <tr className="border-b border-slate-800 text-slate-400 uppercase text-xs">
                     <th className="py-2.5 px-3">Login ID</th>
+                    <th className="py-2.5 px-3">Password</th>
                     <th className="py-2.5 px-3">Name</th>
                     <th className="py-2.5 px-3">Class / Board</th>
                     <th className="py-2.5 px-3">Phone / Guardian</th>
@@ -986,35 +1004,88 @@ export default function App() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/80">
-                  {students.map((s) => (
-                    <tr key={s.id} className="hover:bg-slate-800/30">
-                      <td className="py-3 px-3 font-mono text-amber-400 font-bold">
-                        {s.login_id}
-                      </td>
-                      <td className="py-3 px-3 font-semibold text-white">
-                        {s.full_name}
-                      </td>
-                      <td className="py-3 px-3 text-slate-300">
-                        Class {s.class_level} • {s.board}
-                      </td>
-                      <td className="py-3 px-3 text-slate-400">
-                        {s.phone_number} / {s.guardian_number}
-                      </td>
-                      <td className="py-3 px-3 font-semibold text-emerald-400">
-                        {s.exam_reports.length} uploaded
-                      </td>
-                      <td className="py-3 px-3">
-                        <button
-                          type="button"
-                          onClick={() => setEditingStudent(s)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5 text-amber-400" />
-                          <span>Edit</span>
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {students.map((s) => {
+                    const isVisible = Boolean(visiblePasswords[s.id])
+                    return (
+                      <tr key={s.id} className="hover:bg-slate-800/30">
+                        <td className="py-3 px-3 font-mono text-amber-400 font-bold">
+                          {s.login_id}
+                        </td>
+                        <td className="py-3 px-3">
+                          {s.issued_password ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <code className="font-mono text-emerald-300 font-semibold">
+                                {isVisible ? s.issued_password : '••••••••'}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setVisiblePasswords((prev) => ({
+                                    ...prev,
+                                    [s.id]: !prev[s.id],
+                                  }))
+                                }
+                                aria-label={
+                                  isVisible ? 'Hide password' : 'Show password'
+                                }
+                                className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+                              >
+                                {isVisible ? (
+                                  <EyeOff className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Eye className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard.writeText(
+                                    `Login ID: ${s.login_id}\nPassword: ${s.issued_password}`
+                                  )
+                                  setCopiedRowId(s.id)
+                                  setTimeout(() => setCopiedRowId(null), 1800)
+                                }}
+                                aria-label="Copy login ID and password"
+                                className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+                              >
+                                {copiedRowId === s.id ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-slate-500 text-xs">
+                              Reset to view
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 font-semibold text-white">
+                          {s.full_name}
+                        </td>
+                        <td className="py-3 px-3 text-slate-300">
+                          Class {s.class_level} • {s.board}
+                        </td>
+                        <td className="py-3 px-3 text-slate-400">
+                          {s.phone_number} / {s.guardian_number}
+                        </td>
+                        <td className="py-3 px-3 font-semibold text-emerald-400">
+                          {s.exam_reports.length} uploaded
+                        </td>
+                        <td className="py-3 px-3">
+                          <button
+                            type="button"
+                            onClick={() => setEditingStudent(s)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5 text-amber-400" />
+                            <span>Edit</span>
+                          </button>
+                        </td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
             </div>
