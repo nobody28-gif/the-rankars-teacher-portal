@@ -59,6 +59,7 @@ interface StudentDocRow {
 interface StudentMessageRow {
   id: string
   student_id: string
+  direction: 'teacher_to_student' | 'student_to_teacher'
   sender_label: string
   subject: string
   message: string
@@ -76,6 +77,7 @@ interface StudentRow {
   address: string
   phone_number: string
   guardian_number: string
+  can_message_teacher: boolean
   issued_password: string | null
   exam_reports: ExamReportRow[]
   attendance_records: AttendanceRow[]
@@ -190,7 +192,7 @@ export default function App() {
     const { data, error } = await supabase
       .from('students')
       .select(
-        '*, exam_reports(id, student_id, test_title, subject, marks_obtained, max_marks, exam_date, remarks), student_credentials(issued_password), attendance_records(id, student_id, class_date, schedule_slot, subject, status, note), student_documents(id, student_id, title, description, file_name, file_path, file_size, created_at), student_messages(id, student_id, sender_label, subject, message, is_read, created_at)'
+        '*, exam_reports(id, student_id, test_title, subject, marks_obtained, max_marks, exam_date, remarks), student_credentials(issued_password), attendance_records(id, student_id, class_date, schedule_slot, subject, status, note), student_documents(id, student_id, title, description, file_name, file_path, file_size, created_at), student_messages(id, student_id, direction, sender_label, subject, message, is_read, created_at)'
       )
       .order('created_at', { ascending: false })
 
@@ -214,6 +216,7 @@ export default function App() {
           address: String(row.address),
           phone_number: String(row.phone_number),
           guardian_number: String(row.guardian_number),
+          can_message_teacher: Boolean(row.can_message_teacher),
           issued_password: issuedPassword,
           exam_reports: Array.isArray(row.exam_reports)
             ? (row.exam_reports as ExamReportRow[])
@@ -534,6 +537,7 @@ export default function App() {
 
     const { error } = await supabase.from('student_messages').insert({
       student_id: selectedStudentId,
+      direction: 'teacher_to_student',
       sender_label: msgSenderLabel.trim() || 'Anonymous Notice',
       subject: msgSubject.trim(),
       message: msgBody.trim(),
@@ -554,6 +558,27 @@ export default function App() {
   const handleDeleteMessage = async (msgId: string) => {
     await supabase.from('student_messages').delete().eq('id', msgId)
     await fetchStudents()
+  }
+
+  const handleToggleStudentMessaging = async (student: StudentRow) => {
+    const nextAllowed = !student.can_message_teacher
+    const { error } = await supabase
+      .from('students')
+      .update({ can_message_teacher: nextAllowed })
+      .eq('id', student.id)
+    if (!error) {
+      await fetchStudents()
+    }
+  }
+
+  const handleMarkIncomingMessageRead = async (msgId: string) => {
+    const { error } = await supabase
+      .from('student_messages')
+      .update({ is_read: true })
+      .eq('id', msgId)
+    if (!error) {
+      await fetchStudents()
+    }
   }
 
   const handleConfirmDeleteStudent = async () => {
@@ -1612,24 +1637,54 @@ export default function App() {
             </form>
 
             <div className="lg:col-span-6 bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
-              <h2 className="text-lg font-bold text-white">
-                Sent Messages ({activeStudent?.full_name || '—'})
-              </h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg font-bold text-white">
+                  Message Thread ({activeStudent?.full_name || '—'})
+                </h2>
+                {activeStudent && (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleStudentMessaging(activeStudent)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      activeStudent.can_message_teacher
+                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25'
+                        : 'bg-red-950/60 text-red-300 border border-red-500/30 hover:bg-red-900/60'
+                    }`}
+                  >
+                    Student Reply:{' '}
+                    {activeStudent.can_message_teacher
+                      ? 'ALLOWED (Click to Deny)'
+                      : 'DENIED (Click to Allow)'}
+                  </button>
+                )}
+              </div>
               {!activeStudent || activeStudent.student_messages.length === 0 ? (
                 <p className="text-xs text-slate-400">
-                  No messages sent to this student yet.
+                  No messages exchanged with this student yet.
                 </p>
               ) : (
                 <div className="space-y-3">
                   {activeStudent.student_messages.map((m) => (
                     <div
                       key={m.id}
-                      className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-1.5"
+                      className={`border rounded-xl p-4 space-y-1.5 ${
+                        m.direction === 'student_to_teacher'
+                          ? 'bg-indigo-950/40 border-indigo-500/30'
+                          : 'bg-slate-950 border-slate-800'
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <span className="inline-block px-2 py-0.5 rounded bg-amber-500/15 text-amber-400 text-[10px] font-bold uppercase">
-                            {m.sender_label}
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                              m.direction === 'student_to_teacher'
+                                ? 'bg-indigo-500/20 text-indigo-300'
+                                : 'bg-amber-500/15 text-amber-400'
+                            }`}
+                          >
+                            {m.direction === 'student_to_teacher'
+                              ? `From Student: ${m.sender_label}`
+                              : m.sender_label}
                           </span>
                           <p className="text-sm font-bold text-white mt-1">
                             {m.subject}
@@ -1647,9 +1702,26 @@ export default function App() {
                       <p className="text-xs text-slate-300 leading-relaxed">
                         {m.message}
                       </p>
-                      <p className="text-[10px] text-slate-500">
-                        {m.is_read ? 'Read by student ✓' : 'Unread'}
-                      </p>
+                      <div className="flex items-center justify-between pt-1">
+                        <p className="text-[10px] text-slate-500">
+                          {m.direction === 'student_to_teacher'
+                            ? m.is_read
+                              ? 'Seen by teacher ✓'
+                              : 'New from student'
+                            : m.is_read
+                              ? 'Read by student ✓'
+                              : 'Unread by student'}
+                        </p>
+                        {m.direction === 'student_to_teacher' && !m.is_read && (
+                          <button
+                            type="button"
+                            onClick={() => handleMarkIncomingMessageRead(m.id)}
+                            className="px-2 py-0.5 rounded bg-emerald-600/80 hover:bg-emerald-600 text-[10px] font-bold text-white cursor-pointer"
+                          >
+                            Mark Seen
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1754,6 +1826,7 @@ export default function App() {
                     <th className="py-2.5 px-3">Name</th>
                     <th className="py-2.5 px-3">Class / Board</th>
                     <th className="py-2.5 px-3">Data</th>
+                    <th className="py-2.5 px-3">Send Msg Access</th>
                     <th className="py-2.5 px-3">Edit / Remove</th>
                   </tr>
                 </thead>
@@ -1825,6 +1898,19 @@ export default function App() {
                           {s.exam_reports.length} Marks •{' '}
                           {s.attendance_records.length} Att •{' '}
                           {s.student_documents.length} Docs
+                        </td>
+                        <td className="py-3 px-3">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleStudentMessaging(s)}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                              s.can_message_teacher
+                                ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25'
+                                : 'bg-slate-800 text-slate-400 border border-slate-700 hover:bg-slate-700 hover:text-white'
+                            }`}
+                          >
+                            {s.can_message_teacher ? 'Allowed' : 'Denied'}
+                          </button>
                         </td>
                         <td className="py-3 px-3">
                           <div className="inline-flex items-center gap-1.5">
